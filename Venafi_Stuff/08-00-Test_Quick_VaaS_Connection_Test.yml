@@ -1,0 +1,55 @@
+# ========================================
+# PLAYBOOK 1: Quick VaaS Connection Test
+# File: test-vaas-connection.yml
+# ========================================
+---
+- name: "TEST: VaaS API Connection and Certificate Search"
+  hosts: localhost
+  gather_facts: false
+  vars:
+    vaas_api_key: "{{ venafi_api_key }}"  # From AAP credential
+    vaas_api_url: "https://api.venafi.cloud"
+    
+  tasks:
+    - name: "Verify API key is present"
+      ansible.builtin.fail:
+        msg: "venafi_api_key is required"
+      when: vaas_api_key is not defined or vaas_api_key|length == 0
+
+    - name: "Test VaaS API connectivity"
+      ansible.builtin.uri:
+        url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
+        method: POST
+        headers:
+          accept: "application/json"
+          tppl-api-key: "{{ vaas_api_key }}"
+        body_format: json
+        body:
+          expression:
+            operator: AND
+            operands:
+              - field: "certificateStatus"
+                operator: "EQ"
+                value: "ACTIVE"
+          paging:
+            pageNumber: 0
+            pageSize: 50
+        status_code: 200
+        return_content: true
+      register: api_test
+
+    - name: "Show VaaS connection results"
+      ansible.builtin.debug:
+        msg:
+          - "✅ VaaS API Connection: SUCCESS"
+          - "Total active certificates in VaaS: {{ api_test.json.totalCount }}"
+          - "Sample certificates found: {{ api_test.json.certificates | length }}"
+
+    - name: "Show first few certificates"
+      ansible.builtin.debug:
+        msg:
+          - "CN: {{ item.subjectCN[0] | default('No CN') }}"
+          - "Expires: {{ item.validityEnd }}"
+          - "Days until expiry: {{ ((item.validityEnd | to_datetime('%Y-%m-%dT%H:%M:%S.%fZ')) - (ansible_date_time.iso8601 | to_datetime('%Y-%m-%dT%H:%M:%SZ'))).days }}"
+      loop: "{{ api_test.json.certificates[:3] }}"
+      when: api_test.json.certificates | length > 0
