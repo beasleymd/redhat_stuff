@@ -1,243 +1,206 @@
 ---
-- name: "Remove VaaS certificates from RHEL VMs and restart services"
+- name: "Store and replace VaaS certificates on RHEL VMs"
   hosts: aws_ec2
   become: true
   gather_facts: true
-  serial: 3  # Process 3 VMs at a time
+  serial: 3
   vars:
     cert_base_path: "/etc/ssl/certs"
     key_base_path: "/etc/ssl/private"
     backup_path: "/root/cert_backups/{{ ansible_date_time.date }}_{{ ansible_date_time.time | replace(':', '') }}"
-    app_cert_paths:
-      - "/opt/*/certs"
-      - "/etc/httpd/ssl"
-      - "/etc/nginx/ssl"
-      - "/etc/pki/tls/certs"
-      - "/etc/pki/tls/private"
+    archive_path: "/root/cert_archive"
     services_to_restart:
       - httpd
       - nginx
       - postfix
       - dovecot
       - tomcat
+      - cockpit.socket
     
   tasks:
-    - name: "Show VM processing info"
-      ansible.builtin.debug:
-        msg:
-          - "Processing VM: {{ inventory_hostname }}"
-          - "FQDN: {{ ansible_fqdn }}"
-          - "Backup location: {{ backup_path }}"
+    - name: "Create backup and archive directories"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0700'
+        owner: root
+        group: root
+      loop:
+        - "{{ backup_path }}"
+        - "{{ archive_path }}"
 
-    - name: "Find VaaS-managed certificates"
+    - name: "Find existing certificates to replace"
       ansible.builtin.find:
         paths:
           - "{{ cert_base_path }}"
           - "{{ key_base_path }}"
+          - "/etc/cockpit/ws-certs.d"
+          - "/etc/pki/cockpit"
         patterns:
           - "*.crt"
           - "*.key" 
           - "*-chain.crt"
           - "*.pem"
-        age: "-365d"  # Only files newer than 365 days
-        recurse: false
-      register: vaas_certs
-
-    - name: "Find application certificate directories"
-      ansible.builtin.find:
-        paths: "{{ app_cert_paths }}"
-        patterns:
-          - "*.crt"
-          - "*.key"
-          - "*.pem"
         recurse: true
-      register: app_certs
-      ignore_errors: true
+      register: existing_certs
 
-    - name: "Show certificates found for removal"
-      ansible.builtin.debug:
-        msg:
-          - "VM: {{ inventory_hostname }}"
-          - "System certificates: {{ vaas_certs.files | length }}"
-          - "Application certificates: {{ app_certs.files | length | default(0) }}"
-          - "Total to remove: {{ (vaas_certs.files | length) + (app_certs.files | length | default(0)) }}"
-
-    - name: "Skip if no certificates found"
-      ansible.builtin.meta: end_host
-      when: 
-        - vaas_certs.files | length == 0
-        - (app_certs.files | default([]) | length) == 0
-
-    - name: "Create backup directory"
-      ansible.builtin.file:
-        path: "{{ backup_path }}"
-        state: directory
-        mode: '0700'
-        owner: root
-        group: root
-
-    - name: "Backup system certificates before removal"
+    - name: "Store existing certificates with metadata"
       ansible.builtin.copy:
         src: "{{ item.path }}"
-        dest: "{{ backup_path }}/system_{{ item.path | basename }}"
+        dest: "{{ backup_path }}/{{ item.path | basename }}.{{ item.mtime | int }}"
         remote_src: true
-        mode: '0600'
+        mode: '{{ item.mode }}'
         owner: root
         group: root
-      loop: "{{ vaas_certs.files }}"
-      when: vaas_certs.files | length > 0
+      loop: "{{ existing_certs.files }}"
+      register: cert_backup
       loop_control:
         label: "{{ item.path | basename }}"
 
-    - name: "Backup application certificates before removal"
+    - name: "Create certificate inventory file"
       ansible.builtin.copy:
-        src: "{{ item.path }}"
-        dest: "{{ backup_path }}/app_{{ item.path | basename }}"
-        remote_src: true
-        mode: '0600'
+        content: |
+          Certificate Replacement Inventory - {{ inventory_hostname }}
+          Generated: {{ ansible_date_time.iso8601 }}
+          
+          EXISTING CERTIFICATES:
+          {% for cert in existing_certs.files %}
+          Original: {{ cert.path }}
+          Backup: {{ backup_path }}/{{ cert.path | basename }}.{{ cert.mtime | int }}
+          Size: {{ cert.size }} bytes
+          Modified: {{ cert.mtime }}
+          Mode: {{ cert.mode }}
+          {% endfor %}
+        dest: "{{ backup_path }}/certificate_inventory.txt"
+        mode: '0644'
+
+    - name: "Archive old certificates (move to archive)"
+      ansible.builtin.command:
+        cmd: mv "{{ item.path }}" "{{ archive_path }}/{{ item.path | basename }}.archived.{{ ansible_date_time.epoch }}"
+      loop: "{{ existing_certs.files }}"
+      register: cert_archive
+      loop_control:
+        label: "{{ item.path | basename }}"
+
+    - name: "Install new VaaS certificates directly on VM"
+      venafi.machine_identity.venafi_certificate:
+        url: "{{ hostvars['localhost']['vaas_api_url'] }}"
+        token: "{{ hostvars['localhost']['vaas_api_key'] }}"
+        zone: "{{ hostvars['localhost']['vaas_zone'] }}"
+        common_name: "{{ inventory_hostname }}"
+        san_dns: 
+          - "{{ inventory_hostname }}"
+          - "{{ ansible_fqdn }}"
+        cert_path: "{{ cert_base_path }}/{{ inventory_hostname }}.crt"
+        chain_path: "{{ cert_base_path }}/{{ inventory_hostname }}-chain.crt"
+        privatekey_path: "{{ key_base_path }}/{{ inventory_hostname }}.key"
+        privatekey_type: "RSA"
+        privatekey_size: 2048
+        timeout: 180
+        force: true
+      register: new_cert_install
+      retries: 2
+      delay: 10
+
+    - name: "Set correct permissions on new certificates"
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        mode: "{{ item.mode }}"
         owner: root
         group: root
-      loop: "{{ app_certs.files | default([]) }}"
-      when: (app_certs.files | default([]) | length) > 0
-      loop_control:
-        label: "{{ item.path | basename }}"
-
-    - name: "Check which services are running"
-      ansible.builtin.systemd:
-        name: "{{ item }}"
-      register: service_status
-      loop: "{{ services_to_restart }}"
-      ignore_errors: true
-      loop_control:
-        label: "{{ item }}"
-
-    - name: "Stop running services before certificate removal"
-      ansible.builtin.systemd:
-        name: "{{ item.item }}"
-        state: stopped
-      loop: "{{ service_status.results }}"
-      when: 
-        - item.status is defined
-        - item.status.ActiveState == "active"
-      register: stopped_services
-      loop_control:
-        label: "{{ item.item }}"
-
-    - name: "Remove system certificate files"
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ vaas_certs.files }}"
-      register: system_cert_removal
-      loop_control:
-        label: "{{ item.path | basename }}"
-
-    - name: "Remove application certificate files"
-      ansible.builtin.file:
-        path: "{{ item.path }}"
-        state: absent
-      loop: "{{ app_certs.files | default([]) }}"
-      register: app_cert_removal
-      when: (app_certs.files | default([]) | length) > 0
-      loop_control:
-        label: "{{ item.path | basename }}"
-
-    - name: "Remove empty certificate directories"
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
       loop:
-        - "/tmp/vaas_temp"
-        - "/tmp/vaas_certs"
-      ignore_errors: true
+        - { path: "{{ cert_base_path }}/{{ inventory_hostname }}.crt", mode: "0644" }
+        - { path: "{{ key_base_path }}/{{ inventory_hostname }}.key", mode: "0600" }
+        - { path: "{{ cert_base_path }}/{{ inventory_hostname }}-chain.crt", mode: "0644" }
+      when: new_cert_install.changed
+
+    - name: "Verify new certificates are valid"
+      ansible.builtin.command:
+        cmd: openssl x509 -in "{{ cert_base_path }}/{{ inventory_hostname }}.crt" -text -noout
+      register: cert_validation
+      changed_when: false
+      failed_when: cert_validation.rc != 0
+
+    - name: "Test certificate replacement (rollback on failure)"
+      block:
+        - name: "Restart services with new certificates"
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            state: restarted
+            daemon_reload: true
+          loop: "{{ services_to_restart }}"
+          register: service_restart
+          ignore_errors: true
+
+        - name: "Verify services are running with new certificates"
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+          register: service_status_check
+          loop: "{{ services_to_restart }}"
+          failed_when: service_status_check.status.ActiveState != "active"
+
+      rescue:
+        - name: "ROLLBACK: Restore original certificates"
+          ansible.builtin.command:
+            cmd: mv "{{ archive_path }}/{{ item.path | basename }}.archived.{{ ansible_date_time.epoch }}" "{{ item.path }}"
+          loop: "{{ existing_certs.files }}"
+          loop_control:
+            label: "{{ item.path | basename }}"
+
+        - name: "ROLLBACK: Restart services with original certificates"
+          ansible.builtin.systemd:
+            name: "{{ item }}"
+            state: restarted
+          loop: "{{ services_to_restart }}"
+          ignore_errors: true
+
+        - name: "ROLLBACK: Report failure"
+          ansible.builtin.fail:
+            msg: "Certificate replacement failed. Original certificates restored."
 
     - name: "Update CA trust store"
       ansible.builtin.command:
         cmd: update-ca-trust
-      when: 
-        - (system_cert_removal.results | selectattr('changed') | list | length > 0) or
-          (app_cert_removal.results | default([]) | selectattr('changed') | list | length > 0)
+      when: new_cert_install.changed
       changed_when: true
 
-    - name: "Clear certificate cache"
-      ansible.builtin.command:
-        cmd: "{{ item }}"
-      loop:
-        - "rm -rf /tmp/.org.chromium.Chromium.*"
-        - "find /home -name '.pki' -type d -exec rm -rf {} + 2>/dev/null || true"
-      ignore_errors: true
-      changed_when: false
-
-    - name: "Restart previously running services"
-      ansible.builtin.systemd:
-        name: "{{ item.item }}"
-        state: started
-        daemon_reload: true
-      loop: "{{ stopped_services.results | default([]) }}"
-      when: 
-        - item.changed is defined
-        - item.changed
-      register: restarted_services
-      ignore_errors: true
-      loop_control:
-        label: "{{ item.item }}"
-
-    - name: "Verify service status after restart"
-      ansible.builtin.systemd:
-        name: "{{ item.item.item }}"
-      register: final_service_status
-      loop: "{{ restarted_services.results | default([]) }}"
-      when: 
-        - item.changed is defined
-        - item.changed
-      loop_control:
-        label: "{{ item.item.item }}"
-
-    - name: "Show certificate removal results"
-      ansible.builtin.debug:
-        msg:
-          - "=== Certificate Removal Results for {{ inventory_hostname }} ==="
-          - "System certificates removed: {{ system_cert_removal.results | selectattr('changed') | list | length }}"
-          - "Application certificates removed: {{ (app_cert_removal.results | default([])) | selectattr('changed') | list | length }}"
-          - "Services stopped: {{ stopped_services.results | default([]) | selectattr('changed') | list | length }}"
-          - "Services restarted: {{ restarted_services.results | default([]) | selectattr('changed') | list | length }}"
-          - "Backup location: {{ backup_path }}"
-
-    - name: "Show service restart status"
-      ansible.builtin.debug:
-        msg:
-          - "Service: {{ item.item.item }}"
-          - "Status: {{ item.status.ActiveState | default('unknown') }}"
-          - "Result: {{ 'SUCCESS' if item.status.ActiveState == 'active' else 'FAILED' }}"
-      loop: "{{ final_service_status.results | default([]) }}"
-      when: item.status is defined
-      loop_control:
-        label: "{{ item.item.item }}"
-
-    - name: "Create removal summary file"
+    - name: "Create replacement success log"
       ansible.builtin.copy:
         content: |
-          Certificate Removal Summary for {{ inventory_hostname }}
-          Generated: {{ ansible_date_time.iso8601 }}
+          Certificate Replacement Success - {{ inventory_hostname }}
+          Timestamp: {{ ansible_date_time.iso8601 }}
           
-          System Certificates Removed:
-          {% for cert in system_cert_removal.results | selectattr('changed') %}
-          - {{ cert.item.path }}
+          NEW CERTIFICATES INSTALLED:
+          - {{ cert_base_path }}/{{ inventory_hostname }}.crt
+          - {{ key_base_path }}/{{ inventory_hostname }}.key
+          - {{ cert_base_path }}/{{ inventory_hostname }}-chain.crt
+          
+          SERVICES RESTARTED:
+          {% for svc in service_restart.results | selectattr('changed') %}
+          - {{ svc.item }}: {{ svc.status | default('restarted') }}
           {% endfor %}
           
-          Application Certificates Removed:
-          {% for cert in (app_cert_removal.results | default([])) | selectattr('changed') %}
-          - {{ cert.item.path }}
+          ARCHIVED CERTIFICATES:
+          {% for cert in existing_certs.files %}
+          - {{ cert.path }} -> {{ archive_path }}/{{ cert.path | basename }}.archived.{{ ansible_date_time.epoch }}
           {% endfor %}
           
-          Services Restarted:
-          {% for svc in restarted_services.results | default([]) | selectattr('changed') %}
-          - {{ svc.item.item }}
-          {% endfor %}
+          BACKUP LOCATION: {{ backup_path }}
+          ARCHIVE LOCATION: {{ archive_path }}
           
-          Backup Location: {{ backup_path }}
-        dest: "{{ backup_path }}/removal_summary.txt"
+        dest: "{{ backup_path }}/replacement_success.log"
         mode: '0644'
+
+    - name: "Show replacement results"
+      ansible.builtin.debug:
+        msg:
+          - "=== Certificate Replacement Results ==="
+          - "VM: {{ inventory_hostname }}"
+          - "New certificates: INSTALLED"
+          - "Services restarted: {{ service_restart.results | selectattr('changed') | list | length }}"
+          - "Original certificates: ARCHIVED"
+          - "Backup location: {{ backup_path }}"
+          - "Archive location: {{ archive_path }}"
 
 # Summary report
 - name: "Generate final removal report"
