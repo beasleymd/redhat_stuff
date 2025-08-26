@@ -11,7 +11,7 @@
   vars:
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "{{ vaas_zone }}"  # From VaaS credential type
+    vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
     test_common_name: "test.example.com"  # CHANGE THIS
     work_dir: "/tmp/single_cert_test"
     
@@ -35,7 +35,7 @@
         # Connection details
         url: "{{ vaas_api_url }}"
         access_token: "{{ vaas_api_key }}"
-        zone: "{{ vaas_zone }}"  # Changed to match var name
+        vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
         
         # Certificate details
         cert_path: "{{ work_dir }}/test.crt"
