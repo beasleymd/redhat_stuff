@@ -4,7 +4,7 @@
 # ========================================
 ---
 - name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
-  hosts: localhost
+  hosts: aws_ec2 
   gather_facts: true
   collections:
     - venafi.machine_identity
