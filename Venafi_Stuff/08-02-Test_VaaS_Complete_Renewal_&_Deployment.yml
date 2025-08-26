@@ -3,26 +3,22 @@
 # File: renew-and-deploy-certs.yml
 # ========================================
 ---
-- name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
-  hosts: aws_ec2 
-  gather_facts: true
-  collections:
-    - venafi.machine_identity
+# First play: Check credentials and find certificates
+- name: "Check VaaS credentials and find certificates"
+  hosts: localhost
+  gather_facts: false
   vars:
-    # vaas_api_key and vaas_zone are injected by Controller credential; DO NOT reassign them here
     vaas_api_url: "https://api.venafi.cloud"
     days_ahead: 3
     work_dir: "/tmp/vaas_renewal"
     
-  pre_tasks:
+  tasks:
     - name: "Debug VaaS credentials" 
       ansible.builtin.debug:
         msg:
           - "API Key defined: {{ vaas_api_key is defined }}"
           - "Zone defined: {{ vaas_zone is defined }}"
           - "Zone value: {{ vaas_zone | default('NOT_SET') }}"
-      run_once: true
-      delegate_to: localhost
       no_log: true
 
     - name: "Verify required variables"
@@ -31,9 +27,17 @@
           - vaas_api_key is defined and vaas_api_key | length > 0
           - vaas_zone is defined
         fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
-      run_once: true
-      delegate_to: localhost
 
+# Second play: Process EC2 hosts
+- name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
+  hosts: aws_ec2
+  gather_facts: true
+  vars:
+    vaas_api_url: "{{ hostvars['localhost']['vaas_api_url'] }}"
+    work_dir: "{{ hostvars['localhost']['work_dir'] }}"
+    days_ahead: "{{ hostvars['localhost']['days_ahead'] }}"
+
+  pre_tasks:
     - name: "Create work directory"
       ansible.builtin.file:
         path: "{{ work_dir }}"
