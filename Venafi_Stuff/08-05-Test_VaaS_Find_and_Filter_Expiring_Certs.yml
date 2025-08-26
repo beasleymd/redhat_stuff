@@ -1,0 +1,235 @@
+---
+- name: "Find and filter expiring certificates"
+  hosts: localhost
+  gather_facts: true
+  vars:
+    vaas_api_key: "{{ vaas_api_key }}"
+    vaas_api_url: "https://api.venafi.cloud"
+    vaas_zone: "{{ vaas_zone }}"
+    days_ahead: 30
+    work_dir: "/tmp/vaas_renewal_{{ ansible_date_time.epoch }}"
+
+  tasks:
+    - name: "Create work directory"
+      ansible.builtin.file:
+        path: "{{ work_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: "Set search timeframe"
+      ansible.builtin.set_fact:
+        search_end: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime((ansible_date_time.epoch | int) + (days_ahead | int * 86400)) }}"
+        search_start: "{{ ansible_date_time.iso8601 }}"
+
+    - name: "Find expiring certificates"
+      ansible.builtin.uri:
+        url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
+        method: POST
+        headers:
+          accept: "application/json"
+          tppl-api-key: "{{ vaas_api_key }}"
+        body_format: json
+        body:
+          expression:
+            operator: AND
+            operands:
+              - field: "certificateStatus"
+                operator: "EQ"
+                value: "ACTIVE"
+              - field: "validityEnd"
+                operator: "GTE"
+                value: "{{ search_start }}"
+              - field: "validityEnd"
+                operator: "LTE"
+                value: "{{ search_end }}"
+          paging:
+            pageNumber: 0
+            pageSize: 100
+        timeout: 60
+        validate_certs: true
+        status_code: [200, 201]
+        return_content: true
+      register: expiring_search
+
+    - name: "Show expiring certificates count"
+      ansible.builtin.debug:
+        msg: "Found {{ expiring_search.json.certificates | length }} expiring certificates"
+
+    - name: "Set fact for expiring certificates"
+      ansible.builtin.set_fact:
+        expiring_certs: "{{ expiring_search.json.certificates | default([]) }}"
+
+    - name: "Filter certificates relevant to inventory hosts"
+      ansible.builtin.set_fact:
+        relevant_certs: >-
+          {{
+            expiring_certs | selectattr('subjectCN', 'defined') |
+            selectattr('subjectCN.0', 'match', 
+            '.*(' + (groups['aws_ec2'] | map('regex_replace', '\..*', '') | join('|')) + ').*'
+            ) | list
+          }}
+
+    - name: "Show relevant certificates"
+      ansible.builtin.debug:
+        msg:
+          - "Total expiring: {{ expiring_certs | length }}"
+          - "Relevant to inventory: {{ relevant_certs | length }}"
+          - "Certificate names: {{ relevant_certs | map(attribute='subjectCN.0') | list }}"
+
+    - name: "Stop if no relevant certificates"
+      ansible.builtin.meta: end_play
+      when: relevant_certs | length == 0
+
+# Deploy certificates directly to VMs
+- name: "Deploy VaaS certificates directly to RHEL VMs"
+  hosts: aws_ec2
+  become: true
+  gather_facts: true
+  serial: 3  # Process 3 VMs at a time
+  vars:
+    vaas_api_url: "{{ hostvars['localhost']['vaas_api_url'] }}"
+    vaas_api_key: "{{ hostvars['localhost']['vaas_api_key'] }}"
+    vaas_zone: "{{ hostvars['localhost']['vaas_zone'] }}"
+    cert_base_path: "/etc/ssl/certs"
+    key_base_path: "/etc/ssl/private"
+    renewed_certs: "{{ hostvars['localhost']['relevant_certs'] | default([]) }}"
+    
+  tasks:
+    - name: "Skip if no certificates to deploy"
+      ansible.builtin.meta: end_host
+      when: renewed_certs | length == 0
+
+    - name: "Create certificate directories on VM"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+        owner: root
+        group: root
+      loop:
+        - "{{ cert_base_path }}"
+        - "{{ key_base_path }}"
+        - "/tmp/vaas_temp"
+
+    - name: "Filter certificates for this specific VM"
+      ansible.builtin.set_fact:
+        vm_specific_certs: >-
+          {{
+            renewed_certs | selectattr('subjectCN.0', 'search', inventory_hostname_short) | list +
+            renewed_certs | selectattr('subjectCN.0', 'search', ansible_fqdn) | list +
+            renewed_certs | selectattr('subjectAlternativeNamesByType.dNSName', 'defined') |
+            selectattr('subjectAlternativeNamesByType.dNSName', 'intersect', [inventory_hostname, ansible_fqdn, inventory_hostname_short]) | list
+          }}
+
+    - name: "Remove duplicates from VM certificates"
+      ansible.builtin.set_fact:
+        vm_specific_certs: "{{ vm_specific_certs | unique(attribute='subjectCN.0') }}"
+
+    - name: "Show VM-specific certificates"
+      ansible.builtin.debug:
+        msg:
+          - "VM: {{ inventory_hostname }}"
+          - "Certificates for this VM: {{ vm_specific_certs | map(attribute='subjectCN.0') | list }}"
+      when: vm_specific_certs | length > 0
+
+    - name: "Skip VM if no relevant certificates"
+      ansible.builtin.meta: end_host
+      when: vm_specific_certs | length == 0
+
+    - name: "Install certificates directly on VM via VaaS"
+      venafi.machine_identity.venafi_certificate:
+        url: "{{ vaas_api_url }}"
+        token: "{{ vaas_api_key }}"
+        zone: "{{ vaas_zone }}"
+        common_name: "{{ item.subjectCN[0] }}"
+        san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
+        cert_path: "{{ cert_base_path }}/{{ item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.crt"
+        chain_path: "{{ cert_base_path }}/{{ item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}-chain.crt"
+        privatekey_path: "{{ key_base_path }}/{{ item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.key"
+        privatekey_type: "RSA"
+        privatekey_size: 2048
+        timeout: 180
+        force: true
+      loop: "{{ vm_specific_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      register: vm_cert_install
+      retries: 2
+      delay: 10
+
+    - name: "Set secure permissions on private keys"
+      ansible.builtin.file:
+        path: "{{ key_base_path }}/{{ item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.key"
+        mode: '0600'
+        owner: root
+        group: root
+      loop: "{{ vm_cert_install.results }}"
+      when: 
+        - item.changed is defined
+        - item.changed
+      loop_control:
+        label: "{{ item.item.subjectCN[0] }}"
+
+    - name: "Set permissions on certificate files"
+      ansible.builtin.file:
+        path: "{{ cert_base_path }}/{{ item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.crt"
+        mode: '0644'
+        owner: root
+        group: root
+      loop: "{{ vm_cert_install.results }}"
+      when: 
+        - item.changed is defined
+        - item.changed
+      loop_control:
+        label: "{{ item.item.subjectCN[0] }}"
+
+    - name: "Verify certificate files exist"
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      loop:
+        - { path: "{{ cert_base_path }}/{{ cert_item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.crt", cert_name: "{{ cert_item.item.subjectCN[0] }}" }
+        - { path: "{{ key_base_path }}/{{ cert_item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.key", cert_name: "{{ cert_item.item.subjectCN[0] }}" }
+      vars:
+        cert_item: "{{ vm_cert_install.results | selectattr('changed', 'defined') | selectattr('changed') | first }}"
+      when: 
+        - vm_cert_install.results | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0
+      register: cert_verification
+      loop_control:
+        label: "{{ item.cert_name }} - {{ item.path | basename }}"
+
+    - name: "Show deployment results"
+      ansible.builtin.debug:
+        msg:
+          - "VM: {{ inventory_hostname }}"
+          - "Certificate: {{ item.item.subjectCN[0] }}"
+          - "Status: {{ 'DEPLOYED' if item.changed else 'SKIPPED' }}"
+          - "Certificate path: {{ cert_base_path }}/{{ item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.crt"
+          - "Private key path: {{ key_base_path }}/{{ item.item.subjectCN[0] | regex_replace('[^a-zA-Z0-9.-]', '_') }}.key"
+      loop: "{{ vm_cert_install.results }}"
+      loop_control:
+        label: "{{ item.item.subjectCN[0] }}"
+
+    - name: "Update CA trust store"
+      ansible.builtin.command:
+        cmd: update-ca-trust
+      when: vm_cert_install.results | selectattr('changed', 'defined') | selectattr('changed') | list | length > 0
+      changed_when: true
+
+    - name: "Clean up temporary directory"
+      ansible.builtin.file:
+        path: "/tmp/vaas_temp"
+        state: absent
+
+# Summary report
+- name: "Generate deployment summary"
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: "Show final summary"
+      ansible.builtin.debug:
+        msg:
+          - "=== VaaS Certificate Deployment Summary ==="
+          - "Total certificates found: {{ expiring_certs | length }}"
+          - "Relevant certificates: {{ relevant_certs | length }}"
+          - "Target VMs: {{ groups['aws_ec2'] | length }}"
+          - "Deployment completed successfully"
