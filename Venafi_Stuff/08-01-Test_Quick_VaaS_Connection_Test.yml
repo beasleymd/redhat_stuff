@@ -1,0 +1,93 @@
+# ========================================
+# PLAYBOOK: Venafi Certificate Expiry Check
+# Description: Finds certificates expiring within specified window
+# Author: Your Name
+# Last Modified: 2025-08-25
+# ========================================
+---
+- name: "Find certificates expiring in specified time window"
+  hosts: localhost
+  gather_facts: true
+  vars:
+    vaas_api_key: "{{ venafi_api_key }}"
+    vaas_api_url: "https://api.venafi.cloud"
+    days_ahead: 7  # Look 7 days ahead
+    validate_certs: true
+    max_pages: 10  # Maximum pages to retrieve
+    
+  pre_tasks:
+    - name: "Validate input parameters"
+      ansible.builtin.assert:
+        that:
+          - days_ahead|int > 0
+          - days_ahead|int <= 90
+        fail_msg: "days_ahead must be between 1 and 90"
+        
+  tasks:
+    - name: "Calculate search window"
+      ansible.builtin.set_fact:
+        search_end: "{{ (ansible_date_time.epoch | int + (days_ahead * 86400)) | strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        search_start: "{{ ansible_date_time.iso8601 }}"
+
+    - name: "Search for expiring certificates"
+      ansible.builtin.uri:
+        url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
+        method: POST
+        headers:
+          accept: "application/json"
+          tppl-api-key: "{{ vaas_api_key }}"
+        body_format: json
+        validate_certs: "{{ validate_certs }}"
+        body:
+          expression:
+            operator: AND
+            operands:
+              - field: "certificateStatus"
+                operator: "EQ"
+                value: "ACTIVE"
+              - field: "validityEnd"
+                operator: "GTE"
+                value: "{{ search_start }}"
+              - field: "validityEnd"
+                operator: "LTE"  
+                value: "{{ search_end }}"
+          ordering:
+            orders:
+              - field: "validityEnd"
+                direction: "ASC"
+          paging:
+            pageNumber: 0
+            pageSize: 100
+        status_code: [200, 201]
+        return_content: true
+      register: expiring_search
+      failed_when: 
+        - expiring_search.status not in [200, 201]
+        - "'certificates' not in expiring_search.json"
+
+    - name: "Show expiring certificates summary"
+      ansible.builtin.debug:
+        msg:
+          - "Search window: {{ search_start }} to {{ search_end }}"
+          - "Certificates expiring in {{ days_ahead }} days: {{ (expiring_search.json.certificates | default([])) | length }}"
+      changed_when: false
+
+    - name: "List each expiring certificate"
+      ansible.builtin.debug:
+        msg:
+          - "CN: {{ item.subjectCN[0] }}"
+          - "Expires: {{ item.validityEnd }}"
+          - "Serial: {{ item.serialNumber }}"
+          - "Issuer: {{ item.issuerCN[0] }}"
+          - "--------------------------------"
+      loop: "{{ expiring_search.json.certificates | default([]) }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      changed_when: false
+
+  post_tasks:
+    - name: "Send notification if certificates are expiring"
+      ansible.builtin.debug:
+        msg: "WARNING: {{ expiring_search.json.certificates | length }} certificates will expire in {{ days_ahead }} days"
+      when: expiring_search.json.certificates | length > 0
+      changed_when: false
