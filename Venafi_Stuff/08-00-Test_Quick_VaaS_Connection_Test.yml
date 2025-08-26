@@ -38,18 +38,22 @@
         return_content: true
       register: api_test
 
+    - name: "DEBUG: Show raw API response"
+      ansible.builtin.debug:
+        var: api_test.json
+
     - name: "Show VaaS connection results"
       ansible.builtin.debug:
         msg:
-          - "✅ VaaS API Connection: SUCCESS"
-          - "Total active certificates in VaaS: {{ api_test.json.totalCount }}"
-          - "Sample certificates found: {{ api_test.json.certificates | length }}"
+          - "VaaS API Connection: SUCCESS"
+          - "Response status: {{ api_test.status }}"
+          - "Available response fields: {{ api_test.json.keys() | list }}"
+          - "Certificates found: {{ (api_test.json.certificates | default([])) | length }}"
 
     - name: "Show first few certificates"
       ansible.builtin.debug:
         msg:
           - "CN: {{ item.subjectCN[0] | default('No CN') }}"
           - "Expires: {{ item.validityEnd }}"
-          - "Days until expiry: {{ ((item.validityEnd | to_datetime('%Y-%m-%dT%H:%M:%S.%fZ')) - (ansible_date_time.iso8601 | to_datetime('%Y-%m-%dT%H:%M:%SZ'))).days }}"
-      loop: "{{ api_test.json.certificates[:3] }}"
-      when: api_test.json.certificates | length > 0
+      loop: "{{ (api_test.json.certificates | default([]))[:3] }}"
+      when: (api_test.json.certificates | default([])) | length > 0
