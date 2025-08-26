@@ -62,7 +62,7 @@
         msg: 
           - "API Key defined: {{ vaas_api_key is defined }}"
           - "Zone defined: {{ vaas_zone is defined }}"
-        no_log: true
+      no_log: true  # Move to task level
 
     - name: "Verify required variables"
       ansible.builtin.assert:
