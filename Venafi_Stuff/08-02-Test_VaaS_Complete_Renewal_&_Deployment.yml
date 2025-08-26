@@ -190,7 +190,7 @@
         name: "{{ item }}"
         state: restarted
       loop:
-        - httpd    # CHANGE to your web server
+        # - httpd    # CHANGE to your web server
         # - nginx
-        # - cockpit
+        - cockpit
       failed_when: false
