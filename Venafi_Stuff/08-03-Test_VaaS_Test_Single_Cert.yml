@@ -34,13 +34,13 @@
       venafi.machine_identity.venafi_certificate:
         # Connection details
         url: "{{ vaas_api_url }}"
-        access_token: "{{ vaas_api_key }}"  # Changed from token to access_token
-        zone: "{{ zone }}"
+        access_token: "{{ vaas_api_key }}"
+        zone: "{{ vaas_zone }}"  # Changed to match var name
         
         # Certificate details
-        cert_path: "{{ work_dir }}/test.crt"  # Use only cert_path, not path
+        cert_path: "{{ work_dir }}/test.crt"
         common_name: "{{ test_common_name }}"
-        alt_name: "dns:{{ test_common_name }}"
+        alt_name: ["dns:{{ test_common_name }}"]  # Fixed array format
         
         # Output paths
         privatekey_path: "{{ work_dir }}/test.key"
@@ -51,7 +51,7 @@
         csr_origin: local
         privatekey_reuse: true
         unsafe_writes: true
-        chain_option: "last"  # Added explicit chain option
+        chain_option: "last"
       register: single_cert_result
 
     - name: "Verify certificate creation"
