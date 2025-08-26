@@ -8,9 +8,9 @@
   hosts: localhost
   gather_facts: false
   vars:
-    vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type in Controller
+    vaas_api_key: "{{ lookup('env', 'VAAS_API_KEY') }}"  # From Controller credential
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "{{ vaas_zone }}"  # From VaaS credential type in Controller
+    zone: "AAP25DemoCrt\\AAP25DemoCertAPI"  # Hardcoded for testing
     validate_certs: true
     
   pre_tasks:
