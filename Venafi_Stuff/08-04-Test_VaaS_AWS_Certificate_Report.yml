@@ -12,7 +12,6 @@
     report_file: "{{ report_dir }}/aws_cert_report_{{ ansible_date_time.iso8601_basic_short }}.md"
     cert_paths:
       - "/etc/pki/tls/certs"
-      - "/etc/ssl/certs"
     
   pre_tasks:
     - name: "Create local report directory"
@@ -41,7 +40,7 @@
 
     - name: "Generate Markdown report"
       ansible.builtin.template:
-        src: aws_cert_report.j2
+        src: "templates/aws_cert_report.j2"  # Updated template path
         dest: "{{ report_file }}"
       delegate_to: localhost
       run_once: true
