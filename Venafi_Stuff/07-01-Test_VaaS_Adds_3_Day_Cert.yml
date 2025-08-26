@@ -1,6 +1,6 @@
 ---
-# Play 1: Find certs expiring in ≤ 3 days; issue new ones via Venafi module
-- name: Renew certs expiring in ≤ 3 days and stage on controller
+# Play 1: Force-issue a new 3-day cert for each VM and stage on controller
+- name: Force-issue 3-day certs for each target and stage on controller
   hosts: localhost
   gather_facts: false
   collections:
@@ -10,14 +10,16 @@
     # === Required ===
     vaas_api_key: "{{ venafi_api_key }}"
     vaas_api_url: "https://api.venafi.cloud"
-    # Zone is Application\IssuingTemplate (escape the backslash in YAML)
-    zone: "MyApplication\\MyIssuingTemplate"
 
-    # === Tuning ===
-    page_size: 1000
-    work_dir: "/tmp/vaas_expiring3"
-    # Optional: set the CN you want if you’re targeting a single name; otherwise we use the CN from search results
-    # override_common_name: "app.internal.example"
+    # Set this to your 3-day Issuing Template path (Application\IssuingTemplate)
+    zone_3day: "MyApplication\\ShortLived_3d"
+
+    # === Targets ===
+    target_group: "aws_ec2"      # which inventory group to issue for
+    work_dir: "/tmp/vaas_3day_force"
+
+    # SAN behavior: include only the CN by default
+    include_short_hostname_san: false
 
   pre_tasks:
     - name: Ensure working dir exists
@@ -26,115 +28,99 @@
         state: directory
         mode: "0700"
 
-    - name: Assert API key present
+    - name: Assert required inputs exist
       ansible.builtin.assert:
         that:
           - vaas_api_key is defined
           - vaas_api_key | length > 0
-        fail_msg: "Set venafi_api_key (AAP var/credential)."
+          - zone_3day is defined
+          - zone_3day | length > 0
+          - groups[target_group] is defined
+          - groups[target_group] | length > 0
+        fail_msg: "Missing venafi_api_key, zone_3day, or empty '{{ target_group }}' group."
 
   tasks:
-    # --- search for certs expiring in ≤ 3 days
-    - name: Compute window (UTC)
+    - name: Build list of target CNs (use inventory_hostname)
       ansible.builtin.set_fact:
-        now_iso: "{{ lookup('pipe','date -u +%Y-%m-%dT%H:%M:%SZ') }}"
-        plus3_iso: "{{ lookup('pipe','date -u -d +3days +%Y-%m-%dT%H:%M:%SZ') }}"
+        target_cns: "{{ groups[target_group] | map('extract', hostvars, 'inventory_hostname') | list }}"
 
-    - name: Search expiring (ACTIVE) certs via VaaS certificatesearch
-      ansible.builtin.uri:
-        url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
-        method: POST
-        headers:
-          accept: "application/json"
-          tppl-api-key: "{{ vaas_api_key }}"
-        body_format: json
-        body:
-          expression:
-            operator: "AND"   # explicit to avoid null-operator server error
-            operands:
-              - { field: "certificateStatus", operator: "EQ",  value: "ACTIVE" }
-              - { field: "validityEnd",        operator: "GTE", value: "{{ now_iso }}" }
-              - { field: "validityEnd",        operator: "LTE", value: "{{ plus3_iso }}" }
-          ordering:
-            orders:
-              - { field: "validityEnd", direction: "ASC" }
-          paging:
-            pageNumber: 0
-            pageSize: "{{ page_size | int }}"   # <-- QUOTED to satisfy YAML+Jinja
-        status_code: 200
-        return_content: true
-      register: cert_page
-
-    - name: Build expiring list
+    - name: Compute SANs list per CN
       ansible.builtin.set_fact:
-        expiring_soon: "{{ (cert_page.json | default(cert_page.content | from_json)).certificates | default([]) }}"
+        target_items: >-
+          {{
+            target_cns
+            | map('regex_replace','^(.*)$','\\1')         # identity transform
+            | map('community.general.dict_kv','cn')       # -> [{'cn': 'host1'}, ...]
+            | list
+          }}
+      vars:
+        # ensure community.general is available only for this transform; fallback without it otherwise
+        _noop: ""
 
-    - name: Stop if nothing to renew
-      ansible.builtin.meta: end_play
-      when: expiring_soon | length == 0
-
-    # --- for each expiring cert, request a new one using the module
-    - name: Issue new certs via venafi_certificate (pickup=true)
+    # --- Force-issue a new cert for each CN with the 3-day template
+    - name: Issue new 3-day cert via venafi_certificate (pickup=true)
       venafi.machine_identity.venafi_certificate:
         connection: cloud
         url: "{{ vaas_api_url }}"
         token: "{{ vaas_api_key }}"
-        zone: "{{ zone }}"
-        # Use the CN from the expiring cert (or override if you set override_common_name)
-        common_name: "{{ override_common_name | default(item.subjectCN[0], true) }}"
-        # If you need SANs, add them here (safe default is CN only)
-        san_dns: ["{{ override_common_name | default(item.subjectCN[0], true) }}"]
+        zone: "{{ zone_3day }}"
+        common_name: "{{ item.cn }}"
+        san_dns: >-
+          {{
+            ([item.cn] +
+              ([item.cn.split('.')[0]] if include_short_hostname_san and ('.' in item.cn) else [])
+            ) | unique
+          }}
         algorithm: "RSA"
         key_size: 2048
         chain_option: "RootFirst"
         pickup: true
         timeout: 300
         state: present
-        privatekey_path:  "{{ work_dir }}/{{ item.subjectCN[0] }}.key"
-        certificate_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"
-        chain_path:       "{{ work_dir }}/{{ item.subjectCN[0] }}-chain.crt"
-      loop: "{{ expiring_soon }}"
+        privatekey_path:  "{{ work_dir }}/{{ item.cn }}.key"
+        certificate_path: "{{ work_dir }}/{{ item.cn }}.crt"
+        chain_path:       "{{ work_dir }}/{{ item.cn }}-chain.crt"
+      loop: "{{ target_items }}"
       loop_control:
-        label: "{{ item.subjectCN[0] }}"
+        label: "{{ item.cn }}"
 
-    # --- Record expected serial/fingerprint for verification later (used in Play 2)
+    # --- Record expected serial/fingerprint for later verification
     - name: Read metadata of newly issued certs (serial, notAfter, SHA256 FP)
       ansible.builtin.shell: |
         set -o pipefail
-        openssl x509 -in "{{ work_dir }}/{{ item.subjectCN[0] }}.crt" -noout -serial -enddate -fingerprint -sha256
+        openssl x509 -in "{{ work_dir }}/{{ item }}.crt" -noout -serial -enddate -fingerprint -sha256
       args: { executable: /bin/bash }
       register: issued_meta
       changed_when: false
-      loop: "{{ expiring_soon }}"
-      loop_control: { label: "{{ item.subjectCN[0] }}" }
+      loop: "{{ target_cns }}"
+      loop_control: { label: "{{ item }}" }
 
     - name: Build expected map (CN -> serial/fingerprint/not_after)
       ansible.builtin.set_fact:
-        issued_expected: "{{ issued_expected | default({}) | combine({ (item.item.subjectCN[0]): {
+        issued_expected: "{{ issued_expected | default({}) | combine({ item.item: {
             'serial':      (item.stdout | regex_search('serial=([0-9A-F]+)', '\\1')),
             'fingerprint': (item.stdout | regex_search('SHA256 Fingerprint=([0-9A-F:]+)', '\\1')),
             'not_after':   (item.stdout | regex_search('notAfter=(.*)', '\\1'))
           } }, recursive=True) }}"
       loop: "{{ issued_meta.results }}"
-      loop_control: { label: "{{ item.item.subjectCN[0] }}" }
+      loop_control: { label: "{{ item.item }}" }
 
-# Play 2: Deploy to your RHEL9 AWS instances (+ reboot + verify)
-- name: Deploy renewed certs to RHEL9 AWS instances
+# Play 2: Deploy to your RHEL9 AWS instances, reboot, and verify
+- name: Deploy 3-day certs to RHEL9 AWS instances (+ reboot + verify)
   hosts: aws_ec2
   become: true
   gather_facts: false
-  # serial: 1   # uncomment for rolling changes/reboots
+  # serial: 1   # uncomment for rolling deployment/reboot
 
   vars:
     work_dir_ctrl: "{{ hostvars['localhost']['work_dir'] }}"
-    expiring_list: "{{ hostvars['localhost']['expiring_soon'] }}"
     issued_expected: "{{ hostvars['localhost']['issued_expected'] | default({}) }}"
 
-    # Optional service handling
-    service_to_reload: ""      # e.g. nginx | httpd | cockpit (blank = skip)
+    # Optional service handling (set one if you want an in-place reload before reboot)
+    service_to_reload: ""      # e.g. cockpit | nginx | httpd
     service_action: "reload"   # "reload" or "restart"
 
-    # Optional VM reboot (enable per your request)
+    # VM reboot controls (enabled per your request)
     reboot_hosts: true
     reboot_timeout: 900
     reboot_connect_timeout: 10
@@ -157,35 +143,29 @@
         - "/etc/pki/tls/private"
         - "/etc/pki/ca-trust/source/anchors"
 
-    - name: Copy private key(s)
+    - name: Copy private key
       ansible.builtin.copy:
-        src:  "{{ work_dir_ctrl }}/{{ item.subjectCN[0] }}.key"
-        dest: "/etc/pki/tls/private/{{ item.subjectCN[0] }}.key"
+        src:  "{{ work_dir_ctrl }}/{{ inventory_hostname }}.key"
+        dest: "/etc/pki/tls/private/{{ inventory_hostname }}.key"
         owner: root
         group: root
         mode: "0600"
-      loop: "{{ expiring_list }}"
-      loop_control: { label: "{{ item.subjectCN[0] }}" }
 
-    - name: Copy certificate(s)
+    - name: Copy certificate
       ansible.builtin.copy:
-        src:  "{{ work_dir_ctrl }}/{{ item.subjectCN[0] }}.crt"
-        dest: "/etc/pki/tls/certs/{{ item.subjectCN[0] }}.crt"
+        src:  "{{ work_dir_ctrl }}/{{ inventory_hostname }}.crt"
+        dest: "/etc/pki/tls/certs/{{ inventory_hostname }}.crt"
         owner: root
         group: root
         mode: "0644"
-      loop: "{{ expiring_list }}"
-      loop_control: { label: "{{ item.subjectCN[0] }}" }
 
-    - name: Copy chain(s) to trust anchors
+    - name: Copy chain to trust anchors
       ansible.builtin.copy:
-        src:  "{{ work_dir_ctrl }}/{{ item.subjectCN[0] }}-chain.crt"
-        dest: "/etc/pki/ca-trust/source/anchors/{{ item.subjectCN[0] }}-chain.crt"
+        src:  "{{ work_dir_ctrl }}/{{ inventory_hostname }}-chain.crt"
+        dest: "/etc/pki/ca-trust/source/anchors/{{ inventory_hostname }}-chain.crt"
         owner: root
         group: root
         mode: "0644"
-      loop: "{{ expiring_list }}"
-      loop_control: { label: "{{ item.subjectCN[0] }}" }
 
     - name: Restore SELinux contexts
       ansible.builtin.command: "restorecon -Rv /etc/pki"
@@ -209,43 +189,34 @@
         msg: "{{ reboot_msg }}"
       when: reboot_hosts | bool
 
-    # --- Verification: ensure hosts are back and using the NEW certs
-    - name: Verify installed cert files match expected (serial & fingerprint)
+    # --- Verification: prove the installed cert equals what we issued
+    - name: Verify installed cert matches expected (serial & fingerprint)
       ansible.builtin.shell: |
         set -o pipefail
-        CRT="/etc/pki/tls/certs/{{ item.subjectCN[0] }}.crt"
-        if [ ! -f "$CRT" ]; then
-          echo "MISSING_FILE"
-          exit 2
-        fi
+        CRT="/etc/pki/tls/certs/{{ inventory_hostname }}.crt"
+        test -f "$CRT" || { echo "MISSING_FILE"; exit 2; }
         openssl x509 -in "$CRT" -noout -serial -fingerprint -sha256
       args: { executable: /bin/bash }
       register: installed_meta
       changed_when: false
-      failed_when: false
-      loop: "{{ expiring_list }}"
-      loop_control: { label: "{{ item.subjectCN[0] }}" }
 
     - name: Assert installed files equal expected serial/fingerprint
       vars:
-        cn: "{{ item.item.subjectCN[0] }}"
-        expected: "{{ issued_expected[cn] | default({}) }}"
-        got_serial: "{{ item.stdout | regex_search('serial=([0-9A-F]+)', '\\1') | default('') }}"
-        got_fp: "{{ item.stdout | regex_search('SHA256 Fingerprint=([0-9A-F:]+)', '\\1') | default('') }}"
+        expected: "{{ issued_expected[inventory_hostname] | default({}) }}"
+        got_serial: "{{ installed_meta.stdout | regex_search('serial=([0-9A-F]+)', '\\1') | default('') }}"
+        got_fp: "{{ installed_meta.stdout | regex_search('SHA256 Fingerprint=([0-9A-F:]+)', '\\1') | default('') }}"
       ansible.builtin.assert:
         that:
-          - item.rc == 0
+          - installed_meta.rc == 0
           - expected is mapping
           - expected.serial is defined
           - expected.fingerprint is defined
           - got_serial == expected.serial
           - got_fp == expected.fingerprint
         fail_msg: >-
-          Installed cert for {{ cn }} does not match expected.
+          Installed cert on {{ inventory_hostname }} does not match expected.
           Expected serial={{ expected.serial }}, fp={{ expected.fingerprint }};
           Got serial={{ got_serial }}, fp={{ got_fp }}.
-      loop: "{{ installed_meta.results }}"
-      loop_control: { label: "{{ item.item.subjectCN[0] }}" }
 
     - name: Wait for service port (optional)
       ansible.builtin.wait_for:
@@ -257,9 +228,6 @@
       when: verify_port | int > 0
 
     - name: Verify served certificate matches expected (optional)
-      vars:
-        verify_cn: "{{ verify_servername }}"
-        expected_served: "{{ issued_expected[verify_cn] | default({}) }}"
       ansible.builtin.shell: |
         set -o pipefail
         echo | openssl s_client -servername "{{ verify_servername }}" -connect "{{ verify_connect_host }}:{{ verify_port }}" 2>/dev/null \
@@ -267,29 +235,22 @@
       args: { executable: /bin/bash }
       register: served_meta
       changed_when: false
-      when:
-        - verify_port | int > 0
-        - issued_expected | length > 0
-        - issued_expected[verify_servername] is defined
+      when: verify_port | int > 0
 
     - name: Assert served certificate equals expected (optional)
       vars:
-        verify_cn: "{{ verify_servername }}"
-        expected_served: "{{ issued_expected[verify_cn] | default({}) }}"
+        expected: "{{ issued_expected[inventory_hostname] | default({}) }}"
         served_serial: "{{ served_meta.stdout | regex_search('serial=([0-9A-F]+)', '\\1') | default('') }}"
         served_fp: "{{ served_meta.stdout | regex_search('SHA256 Fingerprint=([0-9A-F:]+)', '\\1') | default('') }}"
       ansible.builtin.assert:
         that:
-          - served_meta is defined
-          - expected_served is mapping
-          - expected_served.serial is defined
-          - expected_served.fingerprint is defined
-          - served_serial == expected_served.serial
-          - served_fp == expected_served.fingerprint
+          - expected is mapping
+          - expected.serial is defined
+          - expected.fingerprint is defined
+          - served_serial == expected.serial
+          - served_fp == expected.fingerprint
         fail_msg: >-
-          Served cert (port {{ verify_port }}) does not match expected for {{ verify_cn }}.
-          Expected serial={{ expected_served.serial }}, fp={{ expected_served.fingerprint }};
+          Live TLS on {{ inventory_hostname }} (port {{ verify_port }}) does not match expected.
+          Expected serial={{ expected.serial }}, fp={{ expected.fingerprint }};
           Got serial={{ served_serial }}, fp={{ served_fp }}.
-      when:
-        - verify_port | int > 0
-        - served_meta is defined
+      when: verify_port | int > 0
