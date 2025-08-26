@@ -75,8 +75,7 @@
 
     - name: "Show generated files"
       ansible.builtin.debug:
-        msg: "{{ item.path }}"
-      loop: "{{ generated_files.files }}"
+        msg: "Generated files:\n{{ generated_files.files | map(attribute='path') | join('\n') }}"
 
   post_tasks:
     - name: "Cleanup old files"
