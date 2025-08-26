@@ -11,7 +11,7 @@
   vars:
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
-    vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
+    vaas_zone: "AAP25DemoCrt\\AAP25DemoCertAPI"  # Hardcoded value
     test_common_name: "webserver.mbredeme.com"  # CHANGE THIS
     work_dir: "/tmp/single_cert_test"
     
@@ -20,6 +20,7 @@
       ansible.builtin.assert:
         that:
           - vaas_api_key is defined and vaas_api_key|length > 0
+          - vaas_zone is defined and vaas_zone|length > 0  # Added zone check
           - test_common_name is defined and test_common_name|length > 0
         fail_msg: "Missing required variables"
 
@@ -35,7 +36,7 @@
         # Connection details
         url: "{{ vaas_api_url }}"
         access_token: "{{ vaas_api_key }}"
-        vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
+        vaas_zone: "{{ vaas_zone }}"  # Already correct
         
         # Certificate details
         cert_path: "{{ work_dir }}/test.crt"
