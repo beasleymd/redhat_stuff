@@ -6,6 +6,7 @@
 # First play: Check credentials and find certificates
 - name: "Check VaaS credentials and find certificates"
   hosts: localhost
+  connection: local
   gather_facts: false
   vars:
     vaas_api_url: "https://api.venafi.cloud"
@@ -15,18 +16,29 @@
   tasks:
     - name: "Debug VaaS credentials" 
       ansible.builtin.debug:
-        msg:
-          - "API Key defined: {{ vaas_api_key is defined }}"
-          - "Zone defined: {{ vaas_zone is defined }}"
-          - "Zone value: {{ vaas_zone | default('NOT_SET') }}"
+        msg: >-
+          API Key: {{ 'DEFINED' if vaas_api_key is defined else 'MISSING' }}, 
+          Zone: {{ 'DEFINED' if vaas_zone is defined else 'MISSING' }}
       no_log: true
+
+    - name: "Set fact for credential status"
+      ansible.builtin.set_fact:
+        creds_valid: "{{ vaas_api_key is defined and vaas_zone is defined }}"
 
     - name: "Verify required variables"
       ansible.builtin.assert:
         that:
-          - vaas_api_key is defined and vaas_api_key | length > 0
-          - vaas_zone is defined
+          - creds_valid | bool
         fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
+
+    - name: "Export variables for other plays"
+      ansible.builtin.set_fact:
+        shared_vars:
+          vaas_api_key: "{{ vaas_api_key }}"
+          vaas_zone: "{{ vaas_zone }}"
+          vaas_api_url: "{{ vaas_api_url }}"
+          work_dir: "{{ work_dir }}"
+          days_ahead: "{{ days_ahead }}"
 
 # Second play: Process EC2 hosts
 - name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
