@@ -1,0 +1,50 @@
+---
+# ========================================
+# PLAYBOOK 5: AWS Webserver Certificate Report
+# Description: Generates report of certificate states on AWS EC2 instances
+# ========================================
+
+- name: "Generate AWS Webserver Certificate Report"
+  hosts: aws_ec2
+  gather_facts: true
+  vars:
+    report_dir: "/tmp/aws_cert_reports"
+    report_file: "{{ report_dir }}/aws_cert_report_{{ ansible_date_time.iso8601_basic_short }}.md"
+    cert_paths:
+      - "/etc/pki/tls/certs"
+      - "/etc/ssl/certs"
+    
+  pre_tasks:
+    - name: "Create local report directory"
+      ansible.builtin.file:
+        path: "{{ report_dir }}"
+        state: directory
+        mode: "0755"
+      delegate_to: localhost
+      run_once: true
+
+  tasks:
+    - name: "Gather initial certificate state"
+      ansible.builtin.find:
+        paths: "{{ cert_paths }}"
+        patterns: "*.crt,*.pem"
+        recurse: yes
+      register: initial_certs
+      ignore_errors: true
+
+    - name: "Get certificate details"
+      ansible.builtin.shell: |
+        openssl x509 -in {{ item.path }} -text -noout | grep -E "Subject:|Not After :"
+      register: cert_details
+      with_items: "{{ initial_certs.files }}"
+      ignore_errors: true
+
+    - name: "Generate Markdown report"
+      ansible.builtin.template:
+        src: aws_cert_report.j2
+        dest: "{{ report_file }}"
+      delegate_to: localhost
+      run_once: true
+      vars:
+        servers: "{{ groups['aws_ec2'] }}"
+        cert_info: "{{ hostvars }}"
