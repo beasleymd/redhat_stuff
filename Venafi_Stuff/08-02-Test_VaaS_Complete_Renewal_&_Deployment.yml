@@ -1,0 +1,197 @@
+# ========================================
+# PLAYBOOK 3: Complete Renewal & Deployment
+# File: renew-and-deploy-certs.yml
+# ========================================
+---
+- name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
+  hosts: localhost
+  gather_facts: true
+  collections:
+    - venafi.machine_identity
+  vars:
+    vaas_api_key: "{{ venafi_api_key }}"
+    vaas_api_url: "https://api.venafi.cloud"
+    # CRITICAL: Update this to match YOUR VaaS Application\IssuingTemplate
+    zone: "AAP25LabCrt\\AAP25LabCertAPI"  # CHANGE THIS
+    days_ahead: 3  # Certificates expiring in 3 days
+    work_dir: "/tmp/vaas_renewal"
+    
+  pre_tasks:
+    - name: "Verify required variables"
+      ansible.builtin.assert:
+        that:
+          - vaas_api_key is defined and vaas_api_key|length > 0
+          - zone != "YourApplication\\YourIssuingTemplate"
+        fail_msg: "Set venafi_api_key and update the 'zone' variable"
+
+    - name: "Create work directory"
+      ansible.builtin.file:
+        path: "{{ work_dir }}"
+        state: directory
+        mode: "0700"
+
+  tasks:
+    - name: "Calculate search window"
+      ansible.builtin.set_fact:
+        search_end: "{{ (ansible_date_time.epoch | int + (days_ahead * 86400)) | strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        search_start: "{{ ansible_date_time.iso8601 }}"
+
+    - name: "Find expiring certificates"
+      ansible.builtin.uri:
+        url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
+        method: POST
+        headers:
+          accept: "application/json"
+          tppl-api-key: "{{ vaas_api_key }}"
+        body_format: json
+        body:
+          expression:
+            operator: AND
+            operands:
+              - field: "certificateStatus"
+                operator: "EQ"
+                value: "ACTIVE"
+              - field: "validityEnd"
+                operator: "GTE"
+                value: "{{ search_start }}"
+              - field: "validityEnd"
+                operator: "LTE"
+                value: "{{ search_end }}"
+          paging:
+            pageNumber: 0
+            pageSize: 100
+        status_code: 200
+        return_content: true
+      register: cert_search
+
+    - name: "Extract expiring certificates"
+      ansible.builtin.set_fact:
+        expiring_certs: "{{ cert_search.json.certificates | default([]) }}"
+
+    - name: "Show renewal summary"
+      ansible.builtin.debug:
+        msg:
+          - "Found {{ expiring_certs | length }} certificates expiring in {{ days_ahead }} days"
+          - "Working directory: {{ work_dir }}"
+
+    - name: "Stop if no certificates to renew"
+      ansible.builtin.meta: end_play
+      when: expiring_certs | length == 0
+
+    - name: "Renew each expiring certificate"
+      venafi.machine_identity.venafi_certificate:
+        connection: cloud
+        url: "{{ vaas_api_url }}"
+        token: "{{ vaas_api_key }}"
+        zone: "{{ zone }}"
+        common_name: "{{ item.subjectCN[0] }}"
+        san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
+        algorithm: "RSA"
+        key_size: 2048
+        chain_option: "RootFirst"
+        pickup: true
+        timeout: 300
+        state: present
+        privatekey_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.key"
+        certificate_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"
+        chain_path: "{{ work_dir }}/{{ item.subjectCN[0] }}-chain.crt"
+      loop: "{{ expiring_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      register: renewal_results
+
+    - name: "Verify certificate files were created"
+      ansible.builtin.stat:
+        path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"
+      loop: "{{ expiring_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      register: cert_files
+
+    - name: "Show renewal results"
+      ansible.builtin.debug:
+        msg:
+          - "Certificate renewed: {{ item.item.subjectCN[0] }}"
+          - "File exists: {{ item.stat.exists }}"
+          - "File size: {{ item.stat.size | default(0) }} bytes"
+      loop: "{{ cert_files.results }}"
+
+# Deploy to VMs
+- name: "Deploy renewed certificates to RHEL9 VMs"
+  hosts: aws_ec2  # CHANGE to your inventory group
+  become: true
+  gather_facts: false
+  vars:
+    controller_work_dir: "{{ hostvars['localhost']['work_dir'] }}"
+    renewed_certs: "{{ hostvars['localhost']['expiring_certs'] | default([]) }}"
+    
+  tasks:
+    - name: "Skip if no certificates were renewed"
+      ansible.builtin.meta: end_play
+      when: renewed_certs | length == 0
+
+    - name: "Create certificate directories"
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        mode: "0755"
+      loop:
+        - "/etc/pki/tls/certs"
+        - "/etc/pki/tls/private"
+        - "/etc/pki/ca-trust/source/anchors"
+
+    - name: "Deploy private keys"
+      ansible.builtin.copy:
+        src: "{{ controller_work_dir }}/{{ item.subjectCN[0] }}.key"
+        dest: "/etc/pki/tls/private/{{ item.subjectCN[0] }}.key"
+        owner: root
+        group: root
+        mode: "0600"
+        backup: true
+      loop: "{{ renewed_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      notify: restart_services
+
+    - name: "Deploy certificates"
+      ansible.builtin.copy:
+        src: "{{ controller_work_dir }}/{{ item.subjectCN[0] }}.crt"
+        dest: "/etc/pki/tls/certs/{{ item.subjectCN[0] }}.crt"
+        owner: root
+        group: root
+        mode: "0644"
+        backup: true
+      loop: "{{ renewed_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+      notify: restart_services
+
+    - name: "Deploy certificate chains"
+      ansible.builtin.copy:
+        src: "{{ controller_work_dir }}/{{ item.subjectCN[0] }}-chain.crt"
+        dest: "/etc/pki/ca-trust/source/anchors/{{ item.subjectCN[0] }}-chain.crt"
+        owner: root
+        group: root
+        mode: "0644"
+      loop: "{{ renewed_certs }}"
+      loop_control:
+        label: "{{ item.subjectCN[0] }}"
+
+    - name: "Update system trust store"
+      ansible.builtin.command: update-ca-trust
+      changed_when: true
+
+    - name: "Restore SELinux contexts"
+      ansible.builtin.command: restorecon -Rv /etc/pki
+      changed_when: true
+
+  handlers:
+    - name: restart_services
+      ansible.builtin.service:
+        name: "{{ item }}"
+        state: restarted
+      loop:
+        - httpd    # CHANGE to your web server
+        # - nginx
+        # - cockpit
+      failed_when: false
