@@ -46,12 +46,23 @@
 - name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
   hosts: aws_ec2
   gather_facts: true
+  collections:
+    - venafi.machine_identity
   vars:
-    vaas_api_url: "{{ hostvars['localhost']['vaas_api_url'] }}"
-    work_dir: "{{ hostvars['localhost']['work_dir'] }}"
-    days_ahead: "{{ hostvars['localhost']['days_ahead'] }}"
-
+    vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
+    vaas_api_url: "https://api.venafi.cloud"
+    vaas_zone: "{{ vaas_zone }}"  # From VaaS credential type
+    days_ahead: 3
+    work_dir: "/tmp/vaas_renewal"
+    
   pre_tasks:
+    - name: "Verify required variables"
+      ansible.builtin.assert:
+        that:
+          - vaas_api_key is defined and vaas_api_key|length > 0
+          - vaas_zone is defined and vaas_zone|length > 0
+        fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
+
     - name: "Create work directory"
       ansible.builtin.file:
         path: "{{ work_dir }}"
