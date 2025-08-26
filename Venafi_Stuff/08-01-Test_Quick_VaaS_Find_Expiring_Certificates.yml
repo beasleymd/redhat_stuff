@@ -11,7 +11,7 @@
   vars:
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "{{ vaas_zone }}"  # Missing required zone variable
+    vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
     days_ahead: 7
     validate_certs: true
     max_pages: 10
