@@ -20,7 +20,7 @@
       ansible.builtin.assert:
         that:
           - vaas_api_key is defined and vaas_api_key|length > 0
-          - vaas_zone != "AAP25LabCrt\\AAP25LabCertAPI"  # Keep original check to ensure vaas_zone was changed
+          - vaas_zone != "AAP25DemoCrt\\AAP25DemoCertAPI"  # Keep original check to ensure vaas_zone was changed
         fail_msg: "Set venafi_api_key and update the 'vaas_zone' variable"
 
     - name: "Create work directory"
