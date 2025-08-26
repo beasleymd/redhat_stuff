@@ -9,10 +9,10 @@
   collections:
     - venafi.machine_identity
   vars:
-    vaas_api_key: "{{ vaas_api_key }}"  # Matches injector name exactly
+    vaas_api_key: "{{ vaas_api_key }}"  # Correct - matches credential type
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "{{ zone }}"
-    days_ahead: 3  # Certificates expiring in 3 days
+    zone: "{{ vaas_zone }}"  # Change to match credential type
+    days_ahead: 3
     work_dir: "/tmp/vaas_renewal"
     
   pre_tasks:

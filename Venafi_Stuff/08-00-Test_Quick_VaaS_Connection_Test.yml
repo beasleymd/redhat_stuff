@@ -8,15 +8,20 @@
   hosts: localhost
   gather_facts: false
   vars:
-    vaas_api_key: "{{ venafi_api_key }}"  # From AAP credential
+    vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type in Controller
     vaas_api_url: "https://api.venafi.cloud"
+    zone: "{{ vaas_zone }}"  # From VaaS credential type in Controller
+    validate_certs: true
     
-  tasks:
-    - name: "Verify API key is present"
-      ansible.builtin.fail:
-        msg: "venafi_api_key is required"
-      when: vaas_api_key is not defined or vaas_api_key | length == 0
+  pre_tasks:
+    - name: "Verify required variables"
+      ansible.builtin.assert:
+        that:
+          - vaas_api_key is defined and vaas_api_key | length > 0
+          - vaas_zone is defined and vaas_zone | length > 0
+        fail_msg: "Missing required VaaS credentials. Ensure the VaaS credential type is attached to the job template."
 
+  tasks:
     - name: "Test VaaS API connectivity"
       ansible.builtin.uri:
         url: "{{ vaas_api_url }}/outagedetection/v1/certificatesearch"
