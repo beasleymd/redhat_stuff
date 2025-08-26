@@ -5,7 +5,7 @@
 # ========================================
 
 - name: "TEST: VaaS API Connection and Certificate Search"
-  hosts: localhost
+  hosts: aws_ec2
   gather_facts: false
   vars:
     vaas_api_key: "{{ lookup('env', 'VAAS_API_KEY') }}"  # Use environment lookup
