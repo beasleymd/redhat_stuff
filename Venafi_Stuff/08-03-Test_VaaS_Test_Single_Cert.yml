@@ -39,8 +39,9 @@
         
         # Certificate details
         path: "{{ work_dir }}/{{ test_common_name }}"
+        cert_path: "{{ work_dir }}/test.crt"  # Add required cert_path parameter
         common_name: "{{ test_common_name }}"
-        alt_name: "dns:{{ test_common_name }}"  # Replace san_dns with alt_name
+        alt_name: "dns:{{ test_common_name }}"
         
         # Output paths
         privatekey_path: "{{ work_dir }}/test.key"
