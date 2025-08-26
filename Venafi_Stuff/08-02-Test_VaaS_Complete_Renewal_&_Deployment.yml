@@ -14,9 +14,13 @@
     work_dir: "/tmp/vaas_renewal"
     
   pre_tasks:
-    - name: "Debug credential injection"
+    - name: "Debug all variables"
       ansible.builtin.debug:
         msg: 
+          - "Environment:"
+          - "VAAS_API_KEY: {{ lookup('env', 'VAAS_API_KEY', default='NOT_SET') }}"
+          - "VAAS_ZONE: {{ lookup('env', 'VAAS_ZONE', default='NOT_SET') }}"
+          - "Extra Vars:"
           - "vaas_api_key defined: {{ vaas_api_key is defined }}"
           - "vaas_zone defined: {{ vaas_zone is defined }}"
       no_log: true
