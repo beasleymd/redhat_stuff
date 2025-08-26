@@ -97,9 +97,17 @@
               - field: "validityEnd"
                 operator: "LTE"
                 value: "{{ search_end }}"
+          paging:
+            pageNumber: 0
+            pageSize: 100  # Add pagination
+          ordering:
+            orders:
+              - field: "validityEnd"
+                direction: "ASC"
         validate_certs: true
-        status_code: 200
+        status_code: [200, 201]
         return_content: true
+        timeout: 30  # Add timeout
       register: cert_search
 
     - name: "Extract expiring certificates"
