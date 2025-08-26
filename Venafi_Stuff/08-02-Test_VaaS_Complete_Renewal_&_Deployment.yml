@@ -9,27 +9,27 @@
   connection: local
   gather_facts: false
   vars:
+    vaas_api_key: "{{ lookup('env', 'VAAS_API_KEY') }}"  # Get from environment
+    vaas_zone: "{{ lookup('env', 'VAAS_ZONE') }}"        # Get from environment
     vaas_api_url: "https://api.venafi.cloud"
-    days_ahead: 30  # Increased from 3 to 30 days
+    days_ahead: 30
     work_dir: "/tmp/vaas_renewal"
     
-  tasks:
-    - name: "Debug VaaS credentials" 
+  pre_tasks:
+    - name: "Debug environment variables"
       ansible.builtin.debug:
-        msg: >-
-          API Key: {{ 'DEFINED' if vaas_api_key is defined else 'MISSING' }}, 
-          Zone: {{ 'DEFINED' if vaas_zone is defined else 'MISSING' }}
+        msg: 
+          - "VAAS_API_KEY defined: {{ lookup('env', 'VAAS_API_KEY', default='NOT_SET') != 'NOT_SET' }}"
+          - "VAAS_ZONE defined: {{ lookup('env', 'VAAS_ZONE', default='NOT_SET') != 'NOT_SET' }}"
       no_log: true
 
-    - name: "Set fact for credential status"
-      ansible.builtin.set_fact:
-        creds_valid: "{{ vaas_api_key is defined and vaas_zone is defined }}"
-
+  tasks:
     - name: "Verify required variables"
       ansible.builtin.assert:
         that:
-          - creds_valid | bool
-        fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
+          - lookup('env', 'VAAS_API_KEY') | length > 0
+          - lookup('env', 'VAAS_ZONE') | length > 0
+        fail_msg: "VaaS credentials not found in environment. Check credential type configuration."
 
     - name: "Export variables for other plays"
       ansible.builtin.set_fact:
