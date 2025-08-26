@@ -124,6 +124,19 @@
       ansible.builtin.meta: end_play
       when: expiring_certs | length == 0
 
+    - name: "Filter certificates for current inventory"
+      ansible.builtin.set_fact:
+        relevant_certs: >-
+          {{
+            expiring_certs | selectattr('subjectCN.0', 'match', 
+            '.*(' + (groups['aws_ec2'] | map('regex_replace', '\..*', '') | join('|')) + ').*'
+            ) | list
+          }}
+
+    - name: "Stop if no relevant certificates to renew"
+      ansible.builtin.meta: end_play
+      when: relevant_certs | length == 0
+
     - name: "Request certificate renewal"
       venafi.machine_identity.venafi_certificate:
         url: "{{ vaas_api_url }}"
@@ -134,7 +147,7 @@
         privatekey_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.key"
         common_name: "{{ item.subjectCN[0] }}"
         san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
-      loop: "{{ expiring_certs }}"
+      loop: "{{ relevant_certs }}"
       loop_control:
         label: "{{ item.subjectCN[0] }}"
       register: renewal_results
@@ -142,7 +155,7 @@
     - name: "Verify certificate files were created"
       ansible.builtin.stat:
         path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"
-      loop: "{{ expiring_certs }}"
+      loop: "{{ relevant_certs }}"
       loop_control:
         label: "{{ item.subjectCN[0] }}"
       register: cert_files
@@ -162,7 +175,7 @@
   gather_facts: false
   vars:
     controller_work_dir: "{{ hostvars['localhost']['work_dir'] }}"
-    renewed_certs: "{{ hostvars['localhost']['expiring_certs'] | default([]) }}"
+    renewed_certs: "{{ hostvars['localhost']['relevant_certs'] | default([]) }}"
     
   tasks:
     - name: "Skip if no certificates were renewed"
