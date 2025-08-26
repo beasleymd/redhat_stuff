@@ -33,29 +33,24 @@
     - name: "Issue single test certificate"
       venafi.machine_identity.venafi_certificate:
         # Connection details
-        connection: cloud
         url: "{{ vaas_api_url }}"
         token: "{{ vaas_api_key }}"
         zone: "{{ zone }}"
         
         # Certificate details
-        path: "{{ work_dir }}/{{ test_common_name }}"  # Add required path parameter
+        path: "{{ work_dir }}/{{ test_common_name }}"
         common_name: "{{ test_common_name }}"
-        san_dns: 
-          - "{{ test_common_name }}"
-        
-        # Certificate options
-        algorithm: "RSA"
-        key_size: 2048
-        chain_option: "RootFirst"
-        pickup: true
-        timeout: 300
-        state: present
+        alt_name: "dns:{{ test_common_name }}"  # Replace san_dns with alt_name
         
         # Output paths
         privatekey_path: "{{ work_dir }}/test.key"
-        certificate_path: "{{ work_dir }}/test.crt"
         chain_path: "{{ work_dir }}/test-chain.crt"
+        
+        # Options
+        state: present
+        csr_origin: local
+        privatekey_reuse: true
+        unsafe_writes: true
       register: single_cert_result
 
     - name: "Verify certificate creation"
