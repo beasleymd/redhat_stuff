@@ -9,9 +9,8 @@
   collections:
     - venafi.machine_identity
   vars:
-    vaas_api_key: "{{ vaas_api_key }}"  # Correct - matches credential type
+    # vaas_api_key and vaas_zone are injected by Controller credential; DO NOT reassign them here
     vaas_api_url: "https://api.venafi.cloud"
-    vaas_zone: "{{ vaas_zone }}"  # Change to match credential type
     days_ahead: 3
     work_dir: "/tmp/vaas_renewal"
     
@@ -19,9 +18,9 @@
     - name: "Verify required variables"
       ansible.builtin.assert:
         that:
-          - vaas_api_key is defined and vaas_api_key|length > 0
-          - vaas_zone != "AAP25DemoCrt\\AAP25DemoCertAPI"  # Keep original check to ensure vaas_zone was changed
-        fail_msg: "Set venafi_api_key and update the 'vaas_zone' variable"
+          - vaas_api_key is defined and vaas_api_key | length > 0
+          - vaas_zone is defined and vaas_zone != "AAP25DemoCrt\\AAP25DemoCertAPI"
+        fail_msg: "VaaS credential not injected or vaas_zone not set. Attach correct VaaS credential to the template."
 
     - name: "Create work directory"
       ansible.builtin.file:
