@@ -82,7 +82,7 @@
         connection: cloud
         url: "{{ vaas_api_url }}"
         token: "{{ vaas_api_key }}"
-        vaas_zone: "{{ vaas_zone }}"
+        zone: "{{ vaas_zone }}"                        # <- use module param `zone` with your vaas_zone variable
         common_name: "{{ item.subjectCN[0] }}"
         san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
         algorithm: "RSA"
