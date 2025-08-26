@@ -10,7 +10,7 @@
   gather_facts: false
   vars:
     vaas_api_url: "https://api.venafi.cloud"
-    days_ahead: 3
+    days_ahead: 30  # Increased from 3 to 30 days
     work_dir: "/tmp/vaas_renewal"
     
   tasks:
@@ -98,6 +98,7 @@
       ansible.builtin.debug:
         msg:
           - "Found {{ expiring_certs | length }} certificates expiring in {{ days_ahead }} days"
+          - "Search window: {{ search_start }} to {{ search_end }}"
           - "Working directory: {{ work_dir }}"
 
     - name: "Stop if no certificates to renew"
