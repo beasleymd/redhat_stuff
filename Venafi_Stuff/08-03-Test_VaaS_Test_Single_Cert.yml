@@ -9,9 +9,9 @@
   collections:
     - venafi.machine_identity
   vars:
-    vaas_api_key: "{{ venafi_api_key }}"
+    vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "AAP25DemoCrt\\AAP25DemoCertAPI"
+    zone: "{{ vaas_zone }}"  # From VaaS credential type
     test_common_name: "test.example.com"  # CHANGE THIS
     work_dir: "/tmp/single_cert_test"
     
@@ -32,19 +32,27 @@
   tasks:
     - name: "Issue single test certificate"
       venafi.machine_identity.venafi_certificate:
+        # Connection details
         connection: cloud
         url: "{{ vaas_api_url }}"
         token: "{{ vaas_api_key }}"
         zone: "{{ zone }}"
+        
+        # Certificate details
+        path: "{{ work_dir }}/{{ test_common_name }}"  # Add required path parameter
         common_name: "{{ test_common_name }}"
         san_dns: 
           - "{{ test_common_name }}"
+        
+        # Certificate options
         algorithm: "RSA"
         key_size: 2048
         chain_option: "RootFirst"
         pickup: true
         timeout: 300
         state: present
+        
+        # Output paths
         privatekey_path: "{{ work_dir }}/test.key"
         certificate_path: "{{ work_dir }}/test.crt"
         chain_path: "{{ work_dir }}/test-chain.crt"
