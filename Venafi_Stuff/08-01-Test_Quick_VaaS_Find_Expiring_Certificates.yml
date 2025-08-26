@@ -6,8 +6,7 @@
 # ========================================
 ---
 - name: "Find certificates expiring in specified time window"
-  hosts: localhost
-  gather_facts: true
+  hosts: aws_ec2
   vars:
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
