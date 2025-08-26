@@ -50,13 +50,20 @@
   collections:
     - venafi.machine_identity
   vars:
-    vaas_api_key: "{{ hostvars['localhost'].shared_vars.vaas_api_key }}"
-    vaas_zone: "{{ hostvars['localhost'].shared_vars.vaas_zone }}"
-    vaas_api_url: "{{ hostvars['localhost'].shared_vars.vaas_api_url }}"
-    work_dir: "{{ hostvars['localhost'].shared_vars.work_dir }}"
-    days_ahead: "{{ hostvars['localhost'].shared_vars.days_ahead }}"
+    vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
+    vaas_api_url: "https://api.venafi.cloud"
+    vaas_zone: "{{ vaas_zone }}"  # From VaaS credential type
+    days_ahead: 30
+    work_dir: "/tmp/vaas_renewal"
     
   pre_tasks:
+    - name: "Debug VaaS credentials" 
+      ansible.builtin.debug:
+        msg: 
+          - "API Key defined: {{ vaas_api_key is defined }}"
+          - "Zone defined: {{ vaas_zone is defined }}"
+        no_log: true
+
     - name: "Verify required variables"
       ansible.builtin.assert:
         that:
