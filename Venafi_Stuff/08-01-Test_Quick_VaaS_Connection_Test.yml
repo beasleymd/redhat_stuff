@@ -26,7 +26,7 @@
   tasks:
     - name: "Calculate search window"
       ansible.builtin.set_fact:
-        search_end: "{{ (ansible_date_time.epoch | int + (days_ahead * 86400)) | strftime('%Y-%m-%dT%H:%M:%SZ') }}"
+        search_end: "{{ '%Y-%m-%dT%H:%M:%SZ' | strftime((ansible_date_time.epoch | int) + (days_ahead * 86400)) }}"
         search_start: "{{ ansible_date_time.iso8601 }}"
 
     - name: "Search for expiring certificates"
