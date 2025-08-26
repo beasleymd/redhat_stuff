@@ -5,9 +5,10 @@
 ---
 # First play: Check credentials and find certificates
 - name: "Check VaaS credentials and find certificates"
-  hosts: localhost
-  connection: local
-  gather_facts: false
+  hosts: aws_ec2
+  gather_facts: true
+  collections:
+    - venafi.machine_identity
   vars:
     vaas_api_url: "https://api.venafi.cloud"
     days_ahead: 30
@@ -46,6 +47,8 @@
 - name: "MAIN: Renew expiring certificates and deploy to RHEL9 VMs"
   hosts: aws_ec2
   gather_facts: true
+  collections:
+    - venafi.machine_identity
   vars:
     vaas_api_key: "{{ hostvars['localhost'].shared_vars.vaas_api_key }}"
     vaas_zone: "{{ hostvars['localhost'].shared_vars.vaas_zone }}"
@@ -118,20 +121,18 @@
 
     - name: "Renew each expiring certificate"
       venafi.machine_identity.venafi_certificate:
-        connection: cloud
         url: "{{ vaas_api_url }}"
-        token: "{{ vaas_api_key }}"
-        zone: "{{ vaas_zone }}"                        # <- use module param `zone` with your vaas_zone variable
+        access_token: "{{ vaas_api_key }}"  # Changed from token to access_token
+        zone: "{{ vaas_zone }}"
         common_name: "{{ item.subjectCN[0] }}"
         san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
         algorithm: "RSA"
         key_size: 2048
-        chain_option: "RootFirst"
-        pickup: true
-        timeout: 300
-        state: present
+        chain_option: first  # Changed from RootFirst to first
+        before_expired_hours: "{{ days_ahead * 24 }}"
+        force: false
         privatekey_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.key"
-        certificate_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"
+        cert_path: "{{ work_dir }}/{{ item.subjectCN[0] }}.crt"  # Changed from certificate_path to cert_path
         chain_path: "{{ work_dir }}/{{ item.subjectCN[0] }}-chain.crt"
       loop: "{{ expiring_certs }}"
       loop_control:

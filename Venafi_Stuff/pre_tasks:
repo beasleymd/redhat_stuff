@@ -1,0 +1,10 @@
+  pre_tasks:
+    - name: "Debug shared variables"
+      ansible.builtin.debug:
+        msg: "Shared work_dir: {{ work_dir }}"
+      
+    - name: "Create work directory"
+      ansible.builtin.file:
+        path: "{{ work_dir }}"
+        state: directory
+        mode: "0700"
