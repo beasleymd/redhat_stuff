@@ -52,7 +52,7 @@
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
     vaas_zone: "{{ vaas_zone }}"  # From VaaS credential type
-    days_ahead: 3
+    days_ahead: 30  # Changed to 30 days
     work_dir: "/tmp/vaas_renewal"
     
   pre_tasks:
@@ -231,7 +231,6 @@
         name: "{{ item }}"
         state: restarted
       loop:
-        # - httpd    # CHANGE to your web server
-        # - nginx
+        - httpd    # Uncommented for web server
         - cockpit
       failed_when: false
