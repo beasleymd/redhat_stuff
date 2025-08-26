@@ -9,10 +9,9 @@
   collections:
     - venafi.machine_identity
   vars:
-    vaas_api_key: "{{ venafi_api_key }}"
+    vaas_api_key: "{{ vaas_api_key }}"  # Matches injector name exactly
     vaas_api_url: "https://api.venafi.cloud"
-    # CRITICAL: Update this to match YOUR VaaS Application\IssuingTemplate
-    zone: "AAP25LabCrt\\AAP25LabCertAPI"  # CHANGE THIS
+    zone: "{{ zone }}"
     days_ahead: 3  # Certificates expiring in 3 days
     work_dir: "/tmp/vaas_renewal"
     
@@ -21,7 +20,7 @@
       ansible.builtin.assert:
         that:
           - vaas_api_key is defined and vaas_api_key|length > 0
-          - zone != "AAP25LabCrt\AAP25LabCertAPI"
+          - zone != "AAP25LabCrt\\AAP25LabCertAPI"  # Keep original check to ensure zone was changed
         fail_msg: "Set venafi_api_key and update the 'zone' variable"
 
     - name: "Create work directory"
