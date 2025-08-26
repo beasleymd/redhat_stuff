@@ -4,7 +4,7 @@
 # ========================================
 ---
 - name: "TEST: Renew a single certificate manually"
-  hosts: localhost
+  hosts: aws_ec2
   gather_facts: false
   collections:
     - venafi.machine_identity
@@ -12,7 +12,7 @@
     vaas_api_key: "{{ vaas_api_key }}"  # From VaaS credential type
     vaas_api_url: "https://api.venafi.cloud"
     vaas_zone: "{{ vaas_zone }}"  # Changed from 'zone' to 'vaas_zone'
-    test_common_name: "test.example.com"  # CHANGE THIS
+    test_common_name: "webserver.mbredeme.com"  # CHANGE THIS
     work_dir: "/tmp/single_cert_test"
     
   pre_tasks:
