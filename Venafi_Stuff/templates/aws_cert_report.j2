@@ -1,0 +1,26 @@
+# AWS Webserver Certificate Report
+Generated: {{ ansible_date_time.iso8601 }}
+
+## Environment Summary
+- Total Servers: {{ servers | length }}
+- Zone: {{ vaas_zone }}
+
+## Server Details
+
+{% for server in servers %}
+### {{ server }}
+- **OS**: {{ hostvars[server].ansible_distribution }} {{ hostvars[server].ansible_distribution_version }}
+- **Hostname**: {{ hostvars[server].ansible_hostname }}
+
+#### Installed Certificates
+{% set server_certs = hostvars[server].cert_details.results %}
+{% for cert in server_certs %}
+{% if cert.rc == 0 %}
+- Certificate: `{{ cert.item.path }}`
+  - Subject: {{ cert.stdout_lines[0] | regex_replace('^.*Subject: ', '') }}
+  - Expires: {{ cert.stdout_lines[1] | regex_replace('^.*Not After : ', '') }}
+{% endif %}
+{% endfor %}
+
+---
+{% endfor %}
