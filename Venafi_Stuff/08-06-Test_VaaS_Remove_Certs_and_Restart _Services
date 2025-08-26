@@ -21,7 +21,7 @@
       - dovecot
       - tomcat
     
-  tasks:
+  tasks: #test
     - name: "Show VM processing info"
       ansible.builtin.debug:
         msg:
