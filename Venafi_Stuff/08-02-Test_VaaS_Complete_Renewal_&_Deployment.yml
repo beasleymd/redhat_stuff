@@ -11,7 +11,7 @@
   vars:
     vaas_api_key: "{{ vaas_api_key }}"  # Correct - matches credential type
     vaas_api_url: "https://api.venafi.cloud"
-    zone: "{{ vaas_zone }}"  # Change to match credential type
+    vaas_zone: "{{ vaas_zone }}"  # Change to match credential type
     days_ahead: 3
     work_dir: "/tmp/vaas_renewal"
     
@@ -20,8 +20,8 @@
       ansible.builtin.assert:
         that:
           - vaas_api_key is defined and vaas_api_key|length > 0
-          - zone != "AAP25LabCrt\\AAP25LabCertAPI"  # Keep original check to ensure zone was changed
-        fail_msg: "Set venafi_api_key and update the 'zone' variable"
+          - vaas_zone != "AAP25LabCrt\\AAP25LabCertAPI"  # Keep original check to ensure vaas_zone was changed
+        fail_msg: "Set venafi_api_key and update the 'vaas_zone' variable"
 
     - name: "Create work directory"
       ansible.builtin.file:
@@ -82,7 +82,7 @@
         connection: cloud
         url: "{{ vaas_api_url }}"
         token: "{{ vaas_api_key }}"
-        zone: "{{ zone }}"
+        vaas_zone: "{{ vaas_zone }}"
         common_name: "{{ item.subjectCN[0] }}"
         san_dns: "{{ ([item.subjectCN[0]] + (item.subjectAlternativeNamesByType.dNSName | default([]))) | unique }}"
         algorithm: "RSA"
