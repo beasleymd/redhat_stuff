@@ -15,24 +15,25 @@
     work_dir: "/tmp/vaas_renewal"
     
   pre_tasks:
-    - name: "Debug VaaS credentials" 
-      ansible.builtin.debug:
-        msg:
-          - "API Key defined: {{ vaas_api_key is defined }}"
-          - "Zone defined: {{ vaas_zone is defined }}"
-          - "Zone value: {{ vaas_zone | default('NOT_SET') }}"
-      delegate_to: localhost
-      run_once: true
-      no_log: true
+    - name: "Check VaaS credentials"
+      block:
+        - name: "Debug VaaS credentials" 
+          ansible.builtin.debug:
+            msg:
+              - "API Key defined: {{ vaas_api_key is defined }}"
+              - "Zone defined: {{ vaas_zone is defined }}"
+              - "Zone value: {{ vaas_zone | default('NOT_SET') }}"
+          no_log: true
 
-    - name: "Verify required variables"
-      ansible.builtin.assert:
-        that:
-          - vaas_api_key is defined and vaas_api_key | length > 0
-          - vaas_zone is defined
-        fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
-      delegate_to: localhost
+        - name: "Verify required variables"
+          ansible.builtin.assert:
+            that:
+              - vaas_api_key is defined and vaas_api_key | length > 0
+              - vaas_zone is defined
+            fail_msg: "VaaS credentials not injected. Ensure VaaS credential type is attached to the job template."
       run_once: true
+      delegate_to: localhost
+      register: cred_check
 
     - name: "Create work directory"
       ansible.builtin.file:
