@@ -1,8 +1,9 @@
+---
 # ========================================
 # PLAYBOOK 1: Quick VaaS Connection Test
 # File: test-vaas-connection.yml
 # ========================================
----
+
 - name: "TEST: VaaS API Connection and Certificate Search"
   hosts: localhost
   gather_facts: false
@@ -14,7 +15,7 @@
     - name: "Verify API key is present"
       ansible.builtin.fail:
         msg: "venafi_api_key is required"
-      when: vaas_api_key is not defined or vaas_api_key|length == 0
+      when: vaas_api_key is not defined or vaas_api_key | length == 0
 
     - name: "Test VaaS API connectivity"
       ansible.builtin.uri:
