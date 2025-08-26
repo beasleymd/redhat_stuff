@@ -1,0 +1,83 @@
+# ========================================
+# PLAYBOOK 4: Emergency Single Cert Test
+# File: test-single-cert.yml  
+# ========================================
+---
+- name: "TEST: Renew a single certificate manually"
+  hosts: localhost
+  gather_facts: false
+  collections:
+    - venafi.machine_identity
+  vars:
+    vaas_api_key: "{{ venafi_api_key }}"
+    vaas_api_url: "https://api.venafi.cloud"
+    zone: "AAP25DemoCrt\\AAP25DemoCertAPI"
+    test_common_name: "test.example.com"  # CHANGE THIS
+    work_dir: "/tmp/single_cert_test"
+    
+  pre_tasks:
+    - name: "Validate required variables"
+      ansible.builtin.assert:
+        that:
+          - vaas_api_key is defined and vaas_api_key|length > 0
+          - test_common_name is defined and test_common_name|length > 0
+        fail_msg: "Missing required variables"
+
+    - name: "Create test directory"
+      ansible.builtin.file:
+        path: "{{ work_dir }}"
+        state: directory
+        mode: "0700"
+        
+  tasks:
+    - name: "Issue single test certificate"
+      venafi.machine_identity.venafi_certificate:
+        connection: cloud
+        url: "{{ vaas_api_url }}"
+        token: "{{ vaas_api_key }}"
+        zone: "{{ zone }}"
+        common_name: "{{ test_common_name }}"
+        san_dns: 
+          - "{{ test_common_name }}"
+        algorithm: "RSA"
+        key_size: 2048
+        chain_option: "RootFirst"
+        pickup: true
+        timeout: 300
+        state: present
+        privatekey_path: "{{ work_dir }}/test.key"
+        certificate_path: "{{ work_dir }}/test.crt"
+        chain_path: "{{ work_dir }}/test-chain.crt"
+      register: single_cert_result
+
+    - name: "Verify certificate creation"
+      ansible.builtin.stat:
+        path: "{{ work_dir }}/test.crt"
+      register: cert_stat
+      failed_when: not cert_stat.stat.exists
+
+    - name: "Show test results"
+      ansible.builtin.debug:
+        msg:
+          - "Certificate request: {{ 'SUCCESS' if single_cert_result is succeeded else 'FAILED' }}"
+          - "File created: {{ cert_stat.stat.exists }}"
+          - "File size: {{ cert_stat.stat.size | default(0) }} bytes"
+          - "Files in {{ work_dir }}:"
+
+    - name: "List generated files"
+      ansible.builtin.find:
+        paths: "{{ work_dir }}"
+      register: generated_files
+
+    - name: "Show generated files"
+      ansible.builtin.debug:
+        msg: "{{ item.path }}"
+      loop: "{{ generated_files.files }}"
+
+  post_tasks:
+    - name: "Cleanup old files"
+      ansible.builtin.file:
+        path: "{{ work_dir }}"
+        state: absent
+      when: cert_stat.stat.exists
+      tags: ['never', 'cleanup']
